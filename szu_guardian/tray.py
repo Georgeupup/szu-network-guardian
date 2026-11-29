@@ -58,6 +58,8 @@ class TrayController:
             "checking": ("#2563EB", "正在检测"),
             "reconnecting": ("#D97706", "正在重连"),
             "offline": ("#DC2626", "网络异常"),
+            "auth_error": ("#DC2626", "认证失败（请检查账号密码）"),
+            "auth_paused": ("#DC2626", "认证已暂停（请检查账号密码）"),
             "stopped": ("#94A3B8", "已停止"),
         }
         color, label = styles.get(state, ("#2563EB", "运行中"))

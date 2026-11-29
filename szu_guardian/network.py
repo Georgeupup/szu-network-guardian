@@ -6,7 +6,6 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Callable
-from urllib.parse import urlparse
 
 import requests
 import urllib3
@@ -18,7 +17,7 @@ from .models import (
     ZONE_DORMITORY,
     ZONE_OFFICE,
 )
-from .srun import SrunClient
+from .srun import SrunClient, is_credential_error_message
 
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -27,7 +26,15 @@ DORMITORY_LOGIN_URL = "http://172.30.255.42:801/eportal/portal/login/"
 
 MICROSOFT_CHECK_URL = "http://www.msftconnecttest.com/connecttest.txt"
 MICROSOFT_CHECK_TEXT = "Microsoft Connect Test"
-BAIDU_SEARCH_URL = "https://www.baidu.com/s"
+APPLE_CHECK_URL = "https://captive.apple.com/hotspot-detect.html"
+MIUI_CHECK_URL = "http://connect.rom.miui.com/generate_204"
+HUAWEI_CHECK_URL = "http://connectivitycheck.platform.hicloud.com/generate_204"
+REQUIRED_CONNECTIVITY_PROBES = 2
+
+NO_CACHE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Pragma": "no-cache",
+}
 
 HEADERS = {
     "User-Agent": (
@@ -37,6 +44,17 @@ HEADERS = {
 }
 
 ProgressCallback = Callable[[str], None]
+
+
+class AuthenticationError(ConnectionError):
+    """Raised when campus portal rejects username or password."""
+
+
+def _format_auth_error(zone_name: str, raw_message: str) -> str:
+    detail = raw_message.strip()
+    if detail:
+        return f"{zone_name}账号或密码错误，请核对后重新输入（{detail}）"
+    return f"{zone_name}账号或密码错误，请核对后重新输入"
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,7 +105,15 @@ class NetworkClient:
         self.direct_route: DirectRoute | None = None
 
     def _configure_direct(self, enabled: bool) -> None:
-        if not enabled or not self._allow_direct_setup or self.direct_route:
+        if not self._allow_direct_setup:
+            return
+        if not enabled:
+            if self.direct_route is not None:
+                self.direct_route = None
+                self.session = _new_direct_session()
+                self.portal_session = _new_direct_session()
+            return
+        if self.direct_route:
             return
         route = DirectRoute.discover()
         self.direct_route = route
@@ -100,61 +126,61 @@ class NetworkClient:
         if not self.direct_route:
             return self.session.get(
                 url,
+                headers=NO_CACHE_HEADERS,
                 timeout=(3, 5),
                 allow_redirects=True,
             )
         direct_url, original_host = self.direct_route.rewrite_url(url)
         return self.session.get(
             direct_url,
-            headers={"Host": original_host},
+            headers={"Host": original_host, **NO_CACHE_HEADERS},
             timeout=(3, 5),
             allow_redirects=False,
             verify=False,
         )
 
+    @staticmethod
+    def _is_probe_valid(kind: str, response: requests.Response) -> bool:
+        if kind == "microsoft":
+            return response.status_code == 200 and MICROSOFT_CHECK_TEXT in response.text
+        if kind == "apple":
+            body = response.text.lower()
+            return (
+                response.status_code == 200
+                and "<title>success</title>" in body
+                and "success" in body
+            )
+        if kind == "generate_204":
+            return response.status_code == 204 and not response.text.strip()
+        return False
+
     def check_connection(self) -> ConnectionResult:
         started = time.perf_counter()
         errors: list[str] = []
-        probe_token = f"szu_guardian_{secrets.token_hex(8)}"
+        probe_token = f"szu_{secrets.token_hex(6)}"
         targets = (
-            (MICROSOFT_CHECK_URL, MICROSOFT_CHECK_TEXT, None),
-            (f"{BAIDU_SEARCH_URL}?wd={probe_token}", "baidu_search", probe_token),
+            ("msft", f"{MICROSOFT_CHECK_URL}?_={probe_token}", "microsoft"),
+            ("apple", f"{APPLE_CHECK_URL}?_={probe_token}", "apple"),
+            ("miui", f"{MIUI_CHECK_URL}?_={probe_token}", "generate_204"),
+            ("huawei", f"{HUAWEI_CHECK_URL}?_={probe_token}", "generate_204"),
         )
         successful_probes = 0
 
-        for url, expected, token in targets:
+        for label, url, kind in targets:
             try:
                 response = self._get_check_target(url)
-                if expected == "baidu_search":
-                    location = response.headers.get("Location", "")
-                    redirect_host = urlparse(location).hostname or ""
-                    redirect_is_baidu = not redirect_host or redirect_host.endswith(
-                        ".baidu.com"
-                    )
-                    response_text = response.text + " " + location
-                    valid = (
-                        response.status_code in (200, 301, 302, 303, 307, 308)
-                        and redirect_is_baidu
-                        and bool(token and token in response_text)
-                    )
-                else:
-                    valid = (
-                        response.status_code == 200
-                        and expected in response.text
-                    )
-                if valid:
+                if self._is_probe_valid(kind, response):
                     successful_probes += 1
+                    if successful_probes >= REQUIRED_CONNECTIVITY_PROBES:
+                        latency = round((time.perf_counter() - started) * 1000)
+                        mode = "（校园网直连）" if self.direct_route else ""
+                        return ConnectionResult(True, f"网络连接正常{mode}", latency)
                 else:
-                    errors.append(f"检测页返回 {response.status_code}")
+                    errors.append(f"{label}:{response.status_code}")
             except requests.RequestException as exc:
-                errors.append(type(exc).__name__)
+                errors.append(f"{label}:{type(exc).__name__}")
 
-        if successful_probes == len(targets):
-            latency = round((time.perf_counter() - started) * 1000)
-            mode = "（校园网直连）" if self.direct_route else ""
-            return ConnectionResult(True, f"网络连接正常{mode}", latency)
-
-        detail = " / ".join(errors[-2:]) if errors else "无响应"
+        detail = " / ".join(errors[-3:]) if errors else "无响应"
         return ConnectionResult(False, f"直连外网不可用（{detail}）")
 
     def _teaching_srun_client(self, config: AppConfig) -> SrunClient:
@@ -197,12 +223,18 @@ class NetworkClient:
             or "成功" in message
         )
         if not success:
+            if is_credential_error_message(message):
+                raise AuthenticationError(_format_auth_error("宿舍区", message))
             raise ConnectionError(message or "宿舍区认证失败，请检查账号和密码")
         return message or "宿舍区认证成功"
 
     def _login_teaching(self, config: AppConfig) -> str:
         result = self._teaching_srun_client(config).login()
         if not result.success:
+            if result.auth_error or is_credential_error_message(result.message):
+                raise AuthenticationError(
+                    _format_auth_error("教学 / 办公区", result.message)
+                )
             raise ConnectionError(
                 f"教学 / 办公区认证失败：{result.message or '请检查账号和密码'}"
             )
@@ -216,6 +248,7 @@ class NetworkClient:
         zone = config.zone
         if zone == ZONE_AUTO:
             errors: list[str] = []
+            auth_errors: list[AuthenticationError] = []
             attempts = (
                 ("教学 / 办公区", self._login_teaching),
                 ("宿舍区", self._login_dormitory),
@@ -225,8 +258,13 @@ class NetworkClient:
                     progress_callback(f"自动尝试：正在使用{zone_name}认证…")
                 try:
                     return login(config)
+                except AuthenticationError as exc:
+                    auth_errors.append(exc)
+                    errors.append(f"{zone_name}：{exc}")
                 except (ConnectionError, requests.RequestException) as exc:
                     errors.append(f"{zone_name}：{exc}")
+            if auth_errors:
+                raise auth_errors[0]
             details = "；".join(errors)
             raise ConnectionError(
                 f"自动尝试均未成功，请手动选择实际区域。{details}"

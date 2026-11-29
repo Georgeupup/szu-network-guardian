@@ -46,9 +46,11 @@ class GuardianApp:
         self.tray_actions: queue.Queue[str] = queue.Queue()
         self.monitor = MonitorController(self.events.put)
         self.local_log = LocalLog()
-        self.log_entries: deque[tuple[dt.datetime, str]] = deque()
+        self.log_entries: deque[tuple[dt.datetime, str, str]] = deque()
         self.is_exiting = False
         self.tray_notice_shown = False
+        self.auth_alert_shown = False
+        self.last_check_state = ""
 
         self.root = tk.Tk()
         self.root.title("SZU 网络守护")
@@ -109,6 +111,24 @@ class GuardianApp:
             background=COLORS["card"],
             foreground=COLORS["muted"],
             font=("Microsoft YaHei UI", 9),
+        )
+        style.configure(
+            "Success.Card.TLabel",
+            background=COLORS["card"],
+            foreground=COLORS["success"],
+            font=("Microsoft YaHei UI", 9),
+        )
+        style.configure(
+            "Warning.Card.TLabel",
+            background=COLORS["card"],
+            foreground=COLORS["warning"],
+            font=("Microsoft YaHei UI", 9),
+        )
+        style.configure(
+            "Error.Card.TLabel",
+            background=COLORS["card"],
+            foreground=COLORS["error"],
+            font=("Microsoft YaHei UI", 9, "bold"),
         )
         style.configure(
             "Title.TLabel",
@@ -237,12 +257,21 @@ class GuardianApp:
             style="Section.Card.TLabel",
         )
         self.status_label.pack(side="left", padx=(5, 0))
-        self.detail_label = ttk.Label(
+        self.meta_label = ttk.Label(
             status_line,
-            text="尚未启动监控",
+            text="",
             style="Muted.Card.TLabel",
         )
-        self.detail_label.pack(side="right")
+        self.meta_label.pack(side="right")
+        self.detail_label = ttk.Label(
+            status_card,
+            text="尚未启动监控",
+            style="Muted.Card.TLabel",
+            justify="left",
+            wraplength=560,
+        )
+        self.detail_label.pack(fill="x", anchor="w", pady=(6, 0))
+        status_card.bind("<Configure>", self._on_status_card_resize)
 
         form_card = ttk.Frame(outer, style="Card.TFrame", padding=(18, 16))
         form_card.pack(fill="x", pady=(0, 12))
@@ -390,12 +419,19 @@ class GuardianApp:
             state="disabled",
         )
         self.log_text.pack(fill="both", expand=True)
+        self.log_text.tag_configure("info", foreground=COLORS["muted"])
+        self.log_text.tag_configure("success", foreground=COLORS["success"])
+        self.log_text.tag_configure("warning", foreground=COLORS["warning"])
+        self.log_text.tag_configure("error", foreground=COLORS["error"])
 
         ttk.Label(
             outer,
             text="最小化或关闭窗口后将在系统托盘继续守护 · 密码使用 DPAPI 加密",
             style="Subtitle.TLabel",
         ).pack(anchor="center", pady=(10, 0))
+
+    def _on_status_card_resize(self, event: tk.Event) -> None:
+        self.detail_label.configure(wraplength=max(320, event.width - 36))
 
     @staticmethod
     def _form_label(parent: ttk.Frame, text: str, row: int) -> None:
@@ -430,6 +466,9 @@ class GuardianApp:
             self.store.save(config)
             set_autostart(config.autostart)
             self.config = config
+            self.auth_alert_shown = False
+            if self.monitor.running:
+                self.monitor.update_config(config)
             if not quiet:
                 self._append_log("设置已安全保存")
             return True
@@ -439,10 +478,14 @@ class GuardianApp:
 
     def _start_monitoring(self) -> None:
         if self.monitor.running:
+            if not self._save_settings(quiet=True):
+                return
             self.monitor.check_now()
             return
         if not self._save_settings(quiet=True):
             return
+        self.auth_alert_shown = False
+        self.last_check_state = ""
         self.monitor.start(self.config)
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
@@ -457,6 +500,8 @@ class GuardianApp:
 
     def _check_now(self) -> None:
         if self.monitor.running:
+            if not self._save_settings(quiet=True):
+                return
             self.monitor.check_now()
             self._append_log("已请求立即检测")
         else:
@@ -497,29 +542,66 @@ class GuardianApp:
             "reconnecting": ("正在重连", COLORS["warning"]),
             "online": ("网络正常", COLORS["success"]),
             "offline": ("网络异常", COLORS["error"]),
+            "auth_error": ("认证失败", COLORS["error"]),
+            "auth_paused": ("认证已暂停", COLORS["error"]),
             "waiting": ("守护中", COLORS["success"]),
             "stopped": ("已停止", COLORS["idle"]),
         }
+        if event.state in ("online", "offline", "auth_error", "auth_paused", "stopped"):
+            self.last_check_state = event.state
+        if event.state == "online":
+            self.auth_alert_shown = False
+
+        if event.state == "waiting" and self.last_check_state in ("offline", "auth_error"):
+            tray_state = "auth_error" if self.last_check_state == "auth_error" else "offline"
+            self.tray.update(tray_state)
+            self.meta_label.configure(text=event.message)
+            self.local_log.write(event.message, event.level)
+            return
+
         title, color = state_map.get(event.state, ("运行中", COLORS["idle"]))
         self.tray.update(event.state)
         self.status_label.configure(text=title)
         self.status_dot.itemconfigure(self.status_circle, fill=color)
+
+        if event.state == "waiting":
+            self.meta_label.configure(text=event.message)
+            self.local_log.write(event.message, event.level)
+            return
+
         if event.latency_ms is not None:
-            self.detail_label.configure(text=f"{event.latency_ms} ms")
+            self.meta_label.configure(text=f"{event.latency_ms} ms")
+        elif event.state in ("auth_error", "auth_paused"):
+            self.meta_label.configure(text="请检查账号或密码")
         else:
-            self.detail_label.configure(text=event.message)
-        if event.state == "stopped":
+            self.meta_label.configure(text="")
+
+        detail_style = "Muted.Card.TLabel"
+        if event.state in ("auth_error", "auth_paused") or event.level == "error":
+            detail_style = "Error.Card.TLabel"
+        elif event.state == "offline" or event.level == "warning":
+            detail_style = "Warning.Card.TLabel"
+        elif event.state == "online":
+            detail_style = "Success.Card.TLabel"
+        self.detail_label.configure(text=event.message, style=detail_style)
+
+        if event.state in ("stopped", "auth_paused"):
             self.start_button.configure(state="normal")
             self.stop_button.configure(state="disabled")
-        if event.state == "waiting":
-            self.local_log.write(event.message, event.level)
-        else:
-            self._append_log(event.message, event.level)
+
+        self._append_log(event.message, event.level)
+
+        if event.state in ("auth_error", "auth_paused") and not self.auth_alert_shown:
+            self.auth_alert_shown = True
+            self.tray.notify(event.message)
+            if not self.is_exiting and self.root.winfo_viewable():
+                messagebox.showerror("校园网认证失败", event.message, parent=self.root)
 
     def _append_log(self, message: str, level: str = "info") -> None:
         now = dt.datetime.now()
+        tag = level if level in ("info", "success", "warning", "error") else "info"
         self.local_log.write(message, level)
-        self.log_entries.append((now, message))
+        self.log_entries.append((now, message, tag))
         cutoff = now - UI_LOG_RETENTION
         removed = False
         while self.log_entries and self.log_entries[0][0] < cutoff:
@@ -529,10 +611,10 @@ class GuardianApp:
         self.log_text.configure(state="normal")
         if removed:
             self.log_text.delete("1.0", "end")
-            for timestamp, entry in self.log_entries:
-                self.log_text.insert("end", f"{timestamp:%H:%M:%S}  {entry}\n")
+            for timestamp, entry, entry_tag in self.log_entries:
+                self.log_text.insert("end", f"{timestamp:%H:%M:%S}  {entry}\n", entry_tag)
         else:
-            self.log_text.insert("end", f"{now:%H:%M:%S}  {message}\n")
+            self.log_text.insert("end", f"{now:%H:%M:%S}  {message}\n", tag)
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
