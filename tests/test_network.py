@@ -1,9 +1,8 @@
 import unittest
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qs, urlparse
 
-from szu_guardian.models import AppConfig, ZONE_AUTO, ZONE_DORMITORY
-from szu_guardian.network import ConnectionResult, NetworkClient
+from szu_guardian.models import AppConfig, ZONE_AUTO, ZONE_DORMITORY, ZONE_OFFICE
+from szu_guardian.network import AuthenticationError, ConnectionResult, NetworkClient
 
 
 def response(url, status=200, text=""):
@@ -19,10 +18,14 @@ def response(url, status=200, text=""):
 def connected_probe_response(url, **kwargs):
     if "msftconnecttest.com" in url:
         return response(url, text="Microsoft Connect Test")
-    token = parse_qs(urlparse(url).query)["wd"][0]
-    value = response(url, status=302, text=token)
-    value.headers = {"Location": "https://wappass.baidu.com/captcha"}
-    return value
+    if "captive.apple.com" in url:
+        return response(
+            url,
+            text="<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>",
+        )
+    if "generate_204" in url:
+        return response(url, status=204, text="")
+    return response(url, status=404, text="")
 
 
 class NetworkClientTests(unittest.TestCase):
@@ -76,18 +79,18 @@ class NetworkClientTests(unittest.TestCase):
     def test_offline_sends_login_and_verifies(self):
         session = Mock()
         session.headers = {}
-        calls = 0
+        logged_in = False
 
         def offline_then_login_then_online(url, **kwargs):
-            nonlocal calls
-            calls += 1
-            if calls <= 2:
-                return response("http://portal.local", text="login")
-            if calls == 3:
+            nonlocal logged_in
+            if "172.30.255.42" in url:
+                logged_in = True
                 return response(
                     "http://172.30.255.42:801/eportal/portal/login/",
                     text='jsonpReturn({"result":1,"msg":"认证成功"});',
                 )
+            if not logged_in:
+                return response("http://portal.local", text="login")
             return connected_probe_response(url)
 
         session.get.side_effect = offline_then_login_then_online
@@ -160,6 +163,95 @@ class NetworkClientTests(unittest.TestCase):
         self.assertEqual(result, "宿舍区认证成功")
         teaching.assert_called_once_with(config)
         dormitory.assert_called_once_with(config)
+
+    def test_check_connection_falls_back_when_one_probe_fails(self):
+        session = Mock()
+        session.headers = {}
+
+        def apple_302_then_miui_204(url, **kwargs):
+            if "captive.apple.com" in url:
+                return response(url, status=302, text="redirect")
+            return connected_probe_response(url, **kwargs)
+
+        session.get.side_effect = apple_302_then_miui_204
+        client = NetworkClient(session=session, portal_session=session)
+
+        result = client.check_connection()
+
+        self.assertTrue(result.connected)
+
+    def test_check_connection_rejects_captive_portal_redirect(self):
+        session = Mock()
+        session.headers = {}
+        session.get.return_value = response(
+            "http://172.30.255.42/",
+            status=302,
+            text="portal login",
+        )
+        client = NetworkClient(session=session, portal_session=session)
+
+        result = client.check_connection()
+
+        self.assertFalse(result.connected)
+
+    def test_teaching_ldap_bind_error_raises_authentication_error(self):
+        session = Mock()
+        session.headers = {}
+        session.get.side_effect = [
+            response("https://net.szu.edu.cn/", text="ac_id=1"),
+            response(
+                "https://net.szu.edu.cn/cgi-bin/get_challenge",
+                text='_({"challenge":"abc123","client_ip":"172.30.1.2","error":"ok"})',
+            ),
+            response(
+                "https://net.szu.edu.cn/cgi-bin/srun_portal",
+                text='_({"error":"login_error","error_msg":"E2901: (Third party 1)bind_user2: ldap_bind error"})',
+            ),
+        ]
+        client = NetworkClient(session=session, portal_session=session)
+        config = AppConfig(username="user", password="wrong", zone=ZONE_OFFICE)
+
+        with self.assertRaises(AuthenticationError) as ctx:
+            client.send_login(config)
+
+        self.assertIn("账号或密码错误", str(ctx.exception))
+        self.assertIn("E2901", str(ctx.exception))
+
+    def test_auto_mode_preserves_authentication_error(self):
+        session = Mock()
+        session.headers = {}
+        client = NetworkClient(session=session, portal_session=session)
+        config = AppConfig(username="user", password="wrong", zone=ZONE_AUTO)
+
+        with (
+            patch.object(
+                client,
+                "_login_teaching",
+                side_effect=AuthenticationError("教学 / 办公区账号或密码错误"),
+            ),
+            patch.object(
+                client,
+                "_login_dormitory",
+                side_effect=ConnectionError("不在宿舍区"),
+            ),
+        ):
+            with self.assertRaises(AuthenticationError):
+                client.send_login(config)
+
+    def test_dormitory_credential_error_raises_authentication_error(self):
+        session = Mock()
+        session.headers = {}
+        session.get.return_value = response(
+            "http://172.30.255.42:801/eportal/portal/login/",
+            text='jsonpReturn({"result":0,"msg":"账号或密码错误"});',
+        )
+        client = NetworkClient(session=session, portal_session=session)
+        config = AppConfig(username="user", password="wrong", zone=ZONE_DORMITORY)
+
+        with self.assertRaises(AuthenticationError) as ctx:
+            client.send_login(config)
+
+        self.assertIn("宿舍区账号或密码错误", str(ctx.exception))
 
 
 if __name__ == "__main__":

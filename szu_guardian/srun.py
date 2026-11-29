@@ -118,11 +118,41 @@ def _parse_jsonp(text: str) -> dict[str, Any]:
     return payload
 
 
+CREDENTIAL_ERROR_KEYWORDS = (
+    "e2901",
+    "ldap_bind",
+    "bind_user",
+    "e2531",
+    "user not found",
+    "userid error",
+    "username_error",
+    "e2553",
+    "password error",
+    "password_error",
+    "passwd",
+    "密码错误",
+    "密码不正确",
+    "账号或密码",
+    "用户名或密码",
+    "用户不存在",
+    "账号不存在",
+)
+
+
+def is_credential_error_message(message: str) -> bool:
+    """Return True when a portal response indicates bad username or password."""
+    normalized = message.strip().lower()
+    if not normalized:
+        return False
+    return any(keyword in normalized for keyword in CREDENTIAL_ERROR_KEYWORDS)
+
+
 @dataclass(frozen=True, slots=True)
 class SrunLoginResult:
     success: bool
     message: str
     client_ip: str = ""
+    auth_error: bool = False
 
 
 class SrunClient:
@@ -218,7 +248,11 @@ class SrunClient:
                 or challenge_data.get("error")
                 or "获取认证挑战失败"
             )
-            return SrunLoginResult(False, message)
+            return SrunLoginResult(
+                False,
+                message,
+                auth_error=is_credential_error_message(message),
+            )
 
         challenge = str(challenge_data.get("challenge", ""))
         client_ip = str(challenge_data.get("client_ip", ""))
@@ -284,4 +318,9 @@ class SrunClient:
             or portal_data.get("res")
             or "认证失败"
         )
-        return SrunLoginResult(False, message, client_ip)
+        return SrunLoginResult(
+            False,
+            message,
+            client_ip,
+            auth_error=is_credential_error_message(message),
+        )

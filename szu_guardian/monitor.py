@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from .models import AppConfig
-from .network import NetworkClient
+from .network import AuthenticationError, NetworkClient
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +20,7 @@ class MonitorEvent:
 class MonitorController:
     WAIT_SLICE_SECONDS = 15.0
     RESUME_GAP_SECONDS = 30.0
+    MAX_CONSECUTIVE_AUTH_ERRORS = 2
 
     def __init__(
         self,
@@ -32,6 +33,8 @@ class MonitorController:
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._lock = threading.Lock()
+        self._config: AppConfig | None = None
+        self._config_version = 0
 
     @property
     def running(self) -> bool:
@@ -39,12 +42,14 @@ class MonitorController:
 
     def start(self, config: AppConfig) -> None:
         with self._lock:
+            copied = replace(config)
+            self._config = copied
+            self._config_version += 1
             if self.running:
                 self._wake_event.set()
                 return
             self._stop_event.clear()
             self._wake_event.clear()
-            copied = replace(config)
             self._thread = threading.Thread(
                 target=self._run_loop,
                 args=(copied,),
@@ -52,6 +57,18 @@ class MonitorController:
                 daemon=True,
             )
             self._thread.start()
+
+    def update_config(self, config: AppConfig, wake: bool = False) -> None:
+        with self._lock:
+            self._config = replace(config)
+            self._config_version += 1
+        if wake and self.running:
+            self._wake_event.set()
+
+    def _get_config_snapshot(self, fallback: AppConfig) -> tuple[AppConfig, int]:
+        with self._lock:
+            active = self._config if self._config is not None else fallback
+            return replace(active), self._config_version
 
     def check_now(self) -> None:
         if self.running:
@@ -69,12 +86,19 @@ class MonitorController:
     def _emit(self, event: MonitorEvent) -> None:
         self.event_callback(event)
 
-    def _run_loop(self, config: AppConfig) -> None:
+    def _run_loop(self, initial_config: AppConfig) -> None:
         client = self.client_factory()
+        config, seen_config_version = self._get_config_snapshot(initial_config)
+        consecutive_auth_errors = 0
         self._emit(MonitorEvent("checking", "正在检测网络状态…"))
 
         while not self._stop_event.is_set():
             self._wake_event.clear()
+            config, current_version = self._get_config_snapshot(config)
+            if current_version != seen_config_version:
+                seen_config_version = current_version
+                consecutive_auth_errors = 0
+                client = self.client_factory()
             try:
                 result = client.ensure_connected(
                     config,
@@ -83,6 +107,7 @@ class MonitorController:
                     ),
                 )
                 if result.connected:
+                    consecutive_auth_errors = 0
                     self._emit(
                         MonitorEvent(
                             "online",
@@ -92,11 +117,26 @@ class MonitorController:
                         )
                     )
                 else:
+                    consecutive_auth_errors = 0
                     self._emit(MonitorEvent("offline", result.message, "warning"))
                     # A sleep/wake cycle or DHCP renewal can invalidate the
                     # bound source address, DNS route, and HTTP sessions.
                     client = self.client_factory()
+            except AuthenticationError as exc:
+                consecutive_auth_errors += 1
+                client = self.client_factory()
+                if consecutive_auth_errors >= self.MAX_CONSECUTIVE_AUTH_ERRORS:
+                    self._emit(
+                        MonitorEvent(
+                            "auth_paused",
+                            f"{exc}（已连续认证失败 {consecutive_auth_errors} 次，已暂停自动重连以防账号被锁定；请修改账号或密码后重新开始守护）",
+                            "error",
+                        )
+                    )
+                    return
+                self._emit(MonitorEvent("auth_error", str(exc), "error"))
             except Exception as exc:
+                consecutive_auth_errors = 0
                 self._emit(
                     MonitorEvent(
                         "offline",
