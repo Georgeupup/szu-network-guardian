@@ -68,6 +68,48 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
+## 从另一台电脑通过 SSH 启动守护
+
+守护程序运行在连接校园网的 Windows 主机上。客户端需要能访问该主机的 SSH 服务，并能以 Windows 用户身份登录。
+
+1. 在另一台电脑的终端里连接 Windows 主机。将 `WindowsUser` 换成 Windows 登录账号，将 `WindowsHost` 换成可从客户端访问的主机名或 IP。`-t` 分配交互终端，便于输入凭据和用 Ctrl+C 停止守护。
+
+   ```sh
+   ssh -t WindowsUser@WindowsHost
+   ```
+
+2. 登录后，在 **Windows 主机的 PowerShell** 中运行以下命令。如果 SSH 登录后进入的是 `cmd.exe`，先输入 `powershell -NoProfile`。路径以 Windows 主机上的实际安装位置为准。
+
+   ```powershell
+   $guardianCli = 'C:\path\to\szu-network-guardian\dist\SZU-Network-Guardian-CLI.exe'
+   & $guardianCli check --direct
+   & $guardianCli run --zone office --interval 5 --direct
+   ```
+
+`check` 只检测外网连通性。`run` 在 SSH 会话前台持续守护，按 Ctrl+C 停止。如果需要持续守护，请保持 SSH 会话连接，并先退出桌面版，避免两个进程重复认证。
+
+`--zone office` 表示教学／办公区，`dormitory` 表示宿舍区，`auto` 表示自动尝试。`--interval` 的单位是分钟。用 `--no-direct` 可关闭强制直连。省略这些参数时沿用当前 Windows 用户保存的设置。
+
+使用保存过校园网凭据的 Windows 用户登录 SSH，命令行版会读取该用户通过 DPAPI 加密保存的凭据。首次使用或更换账号时，可交互输入账号和密码，输入只用于当前进程。
+
+```powershell
+& $guardianCli run --zone office --interval 5 --direct --prompt-credentials
+```
+
+也可以在另一台电脑直接运行一条 SSH 远程命令。将校园网账号填入 `--username`，把密码通过标准输入传给 `--password-stdin`。这两个参数必须一起使用，凭据只用于本次运行。
+
+在客户端的 Bash 中执行以下命令。`read -s` 隐藏输入，`ssh -T` 保持标准输入管道可用。
+
+```bash
+IFS= read -r -s -p '校园网密码: ' campus_password; printf '\n'
+printf '%s\n' "$campus_password" | ssh -T WindowsUser@WindowsHost 'C:\path\to\szu-network-guardian\dist\SZU-Network-Guardian-CLI.exe run --username CampusUser --password-stdin --zone office --interval 5 --direct'
+unset campus_password
+```
+
+将 `WindowsUser@WindowsHost` 换成 Windows SSH 登录目标，将 `CampusUser` 换成校园网账号。命令保持前台运行，直到停止守护或结束 SSH 会话。
+
+也可以在项目目录从源码运行 `python guardian_cli.py`，使用相同的 `check` 和 `run` 子命令。项目构建脚本和 GitHub Releases 同时提供命令行版 EXE。
+
 ## 构建 Windows EXE
 
 双击 `build.bat`，或在 PowerShell 中运行：
@@ -80,6 +122,7 @@ python main.py
 
 ```text
 dist\SZU-Network-Guardian-v1.2.3.exe
+dist\SZU-Network-Guardian-CLI.exe
 ```
 
 也可以在仓库的 [Actions 页面](https://github.com/Georgeupup/szu-network-guardian/actions/workflows/build-windows.yml) 手动运行 `Build Windows EXE`，然后下载构建产物。

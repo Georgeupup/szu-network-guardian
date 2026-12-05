@@ -112,7 +112,9 @@ class NetworkClient:
             verify=False,
         )
 
-    def check_connection(self) -> ConnectionResult:
+    def check_connection(self, *, direct_mode: bool | None = None) -> ConnectionResult:
+        if direct_mode is not None:
+            self._configure_direct(direct_mode)
         started = time.perf_counter()
         errors: list[str] = []
         probe_token = f"szu_guardian_{secrets.token_hex(8)}"
