@@ -6,7 +6,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Callable
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import requests
 import urllib3
@@ -24,6 +24,9 @@ from .srun import SrunClient
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 DORMITORY_LOGIN_URL = "http://172.30.255.42:801/eportal/portal/login/"
+DORMITORY_ALREADY_ONLINE = re.compile(
+    r"IP:\s*(?:[0-9]{1,3}\.){3}[0-9]{1,3}\s+已经在线[！!]?"
+)
 
 MICROSOFT_CHECK_URL = "http://www.msftconnecttest.com/connecttest.txt"
 MICROSOFT_CHECK_TEXT = "Microsoft Connect Test"
@@ -66,6 +69,17 @@ def _parse_jsonp_object(text: str) -> dict[str, object]:
     return payload
 
 
+def _is_baidu_verification_redirect(location: str, search_url: str) -> bool:
+    redirect = urlparse(location)
+    if (
+        redirect.scheme != "https"
+        or redirect.netloc != "bioc-static.cdn.bcebos.com"
+        or redirect.path != "/pages/ds_svcp.html"
+    ):
+        return False
+    return parse_qs(redirect.query).get("backurl") == [search_url]
+
+
 class NetworkClient:
     def __init__(
         self,
@@ -96,12 +110,12 @@ class NetworkClient:
         self.session.headers.update(HEADERS)
         self.portal_session.headers.update(HEADERS)
 
-    def _get_check_target(self, url: str) -> requests.Response:
+    def _get_check_target(self, url: str, *, follow_redirects: bool) -> requests.Response:
         if not self.direct_route:
             return self.session.get(
                 url,
                 timeout=(3, 5),
-                allow_redirects=True,
+                allow_redirects=follow_redirects,
             )
         direct_url, original_host = self.direct_route.rewrite_url(url)
         return self.session.get(
@@ -117,45 +131,50 @@ class NetworkClient:
         errors: list[str] = []
         probe_token = f"szu_guardian_{secrets.token_hex(8)}"
         targets = (
-            (MICROSOFT_CHECK_URL, MICROSOFT_CHECK_TEXT, None),
-            (f"{BAIDU_SEARCH_URL}?wd={probe_token}", "baidu_search", probe_token),
+            ("Microsoft", MICROSOFT_CHECK_URL, None),
+            ("百度", f"{BAIDU_SEARCH_URL}?wd={probe_token}", probe_token),
         )
         successful_probes = 0
 
-        for url, expected, token in targets:
+        for name, url, token in targets:
             try:
-                response = self._get_check_target(url)
-                if expected == "baidu_search":
+                response = self._get_check_target(url, follow_redirects=token is None)
+                if token is not None:
                     location = response.headers.get("Location", "")
                     redirect_host = urlparse(location).hostname or ""
-                    redirect_is_baidu = not redirect_host or redirect_host.endswith(
-                        ".baidu.com"
+                    redirect_is_baidu = (
+                        not redirect_host
+                        or redirect_host.endswith(".baidu.com")
+                        or (
+                            response.status_code == 302
+                            and _is_baidu_verification_redirect(location, url)
+                        )
                     )
                     response_text = response.text + " " + location
                     valid = (
                         response.status_code in (200, 301, 302, 303, 307, 308)
                         and redirect_is_baidu
-                        and bool(token and token in response_text)
+                        and token in response_text
                     )
                 else:
                     valid = (
                         response.status_code == 200
-                        and expected in response.text
+                        and MICROSOFT_CHECK_TEXT in response.text
                     )
                 if valid:
                     successful_probes += 1
                 else:
-                    errors.append(f"检测页返回 {response.status_code}")
+                    errors.append(f"{name}响应未通过校验（HTTP {response.status_code}）")
             except requests.RequestException as exc:
-                errors.append(type(exc).__name__)
+                errors.append(f"{name}请求失败（{type(exc).__name__}）")
 
         if successful_probes == len(targets):
             latency = round((time.perf_counter() - started) * 1000)
             mode = "（校园网直连）" if self.direct_route else ""
             return ConnectionResult(True, f"网络连接正常{mode}", latency)
 
-        detail = " / ".join(errors[-2:]) if errors else "无响应"
-        return ConnectionResult(False, f"直连外网不可用（{detail}）")
+        detail = " / ".join(errors)
+        return ConnectionResult(False, f"外网探测未通过。{detail}")
 
     def _teaching_srun_client(self, config: AppConfig) -> SrunClient:
         base_url = "https://net.szu.edu.cn"
@@ -195,6 +214,7 @@ class NetworkClient:
             payload.get("result") in (1, "1", True)
             or "success" in message.lower()
             or "成功" in message
+            or DORMITORY_ALREADY_ONLINE.fullmatch(message) is not None
         )
         if not success:
             raise ConnectionError(message or "宿舍区认证失败，请检查账号和密码")
@@ -258,26 +278,34 @@ class NetworkClient:
             current = self.check_connection()
             if current.connected:
                 return current
+            if progress_callback:
+                progress_callback(current.message)
 
         login_message = self.send_login(config, progress_callback)
+        already_online = DORMITORY_ALREADY_ONLINE.fullmatch(login_message) is not None
+        login_summary = login_message.rstrip("。！!")
         if progress_callback:
-            progress_callback(f"{login_message}，正在等待外网恢复…")
+            progress_callback(f"{login_summary}，正在复查外网…")
 
+        verification_detail = ""
         for attempt, delay in enumerate(self.verify_delays, start=1):
             self.sleeper(delay)
             verified = self.check_connection()
             if verified.connected:
+                if already_online:
+                    return verified
                 return ConnectionResult(
                     True,
                     "已自动重连，网络恢复正常",
                     verified.latency_ms,
                 )
+            verification_detail = f"。{verified.message}"
             if progress_callback and attempt < len(self.verify_delays):
                 progress_callback(
-                    f"外网尚未恢复，{self.verify_delays[attempt]:g} 秒后再次复查…"
+                    f"外网复查未通过，{self.verify_delays[attempt]:g} 秒后再次复查…"
                 )
 
         return ConnectionResult(
             False,
-            "认证服务器已确认请求，但外网仍不可用；请查看本地日志中的认证结果",
+            f"{login_summary}，外网复查未通过{verification_detail}",
         )
