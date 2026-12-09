@@ -48,8 +48,18 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: |-
+            ## Code Signing Policy
+
+            Windows EXEs published before the SignPath integration are unsigned.
+            Once the integration is active, signed Windows releases will carry the following attribution.
+
+            Free code signing provided by SignPath.io, certificate by SignPath Foundation
+
+            [Project code signing policy](${{ github.server_url }}/${{ github.repository }}#code-signing-policy)
         run: >
           gh release create "${{ github.ref_name }}"
           "dist/SZU-Network-Guardian-v1.2.3.exe"
           --title "SZU Network Guardian ${{ github.ref_name }}"
+          --notes "$env:RELEASE_NOTES"
           --generate-notes

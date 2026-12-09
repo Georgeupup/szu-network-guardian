@@ -49,6 +49,8 @@
 2. 下载最新版 `SZU-Network-Guardian-v*.exe`。
 3. 双击 EXE 即可运行，无需安装。
 
+Windows 正式版计划在接入 SignPath 后使用代码签名。接入前发布的 EXE（包括 v1.2.3）均未签名。详见 [Code Signing Policy](#code-signing-policy)。
+
 ### 首次使用
 
 1. 输入校园网账号和统一身份认证密码。
@@ -172,10 +174,41 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
 └── requirements.txt
 ```
 
+<a name="code-signing-policy"></a>
+
+## 代码签名 / Code Signing Policy
+
+SignPath 接入后，Windows 正式版将使用以下签名服务和证书。
+
+> Free code signing provided by SignPath.io, certificate by SignPath Foundation
+
+- 提交者与审阅者（Committers and reviewers） [@Georgeupup](https://github.com/Georgeupup)
+- 签名审批者（Signing approver） [@Georgeupup](https://github.com/Georgeupup)
+- [隐私政策 / Privacy Policy](#privacy-policy)
+
+<a name="privacy-policy"></a>
+
 ## 隐私与安全
 
+> SZU Network Guardian makes the network requests listed below when you start monitoring, run a check, or use automatic monitoring. It sends campus credentials for campus network authentication only. It does not send telemetry or upload local settings or logs.
+
+程序仅为校园网认证、联网检测和域名解析发起下列请求。检测和 DNS 请求不包含校园网账号或密码。联网服务和 DNS 解析器可看到请求的来源 IP。
+
+点击“停止”可停止后续检测。取消勾选“开机自动启动”和“程序启动后自动监控”，再点击“保存设置”，即可关闭自动监控。
+
+| 用途 | 地址 | 发送的信息 |
+| --- | --- | --- |
+| 教学 / 办公区 SRun 认证 | `https://net.szu.edu.cn` | 查询会话状态。登录时发送校园网账号、客户端 IP 和基于 challenge 生成的认证数据。当前实现不验证服务器的 TLS 证书。 |
+| 宿舍区 ePortal 认证 | `http://172.30.255.42:801/eportal/portal/login/` | 通过未加密的 HTTP 查询参数发送校园网账号和密码。 |
+| Microsoft 联网检测 | `http://www.msftconnecttest.com/connecttest.txt` | 请求固定的检测文本。[Microsoft 隐私声明](https://www.microsoft.com/zh-CN/privacy/privacystatement) |
+| 百度联网检测 | `https://www.baidu.com/s` | 发送一次性随机搜索词以避免命中缓存。[百度隐私政策](https://privacy.baidu.com/policy/) |
+| 常规 DNS | Windows 系统配置的 DNS，或直连模式下校园网网卡配置的 DNS | 查询认证和联网检测所需的域名。 |
+| 直连模式 DNS 兜底 | `192.168.247.6`、`223.5.5.5`、`119.29.29.29`、`114.114.114.114`（UDP 53） | 网卡配置的 DNS 不可用或未能解析时，依次查询内置 DNS。[阿里云隐私政策](https://terms.aliyun.com/legal-agreement/terms/suit_bu1_ali_cloud/suit_bu1_ali_cloud202107091605_49213_4_12_19291.html) · [DNSPod 隐私声明](https://docs.dnspod.cn/account/privacy-policy/) · [114DNS 服务说明](https://www.114dns.com/faq.html) |
+
+上表列出程序配置的请求目标。允许跟随 HTTP 重定向的请求还可能访问服务返回的跳转地址。
+
 - 源码和构建产物不包含预设账号或密码。
-- 运行日志不会输出密码、认证 challenge 或完整认证载荷。
+- 运行日志保存在本机，按天记录并自动清理 7 天前的日志。认证失败时，异常信息可能包含请求地址，请在分享日志前删除账号、密码和认证参数。
 - 密码通过 Windows DPAPI 加密，通常只能由保存它的同一 Windows 用户解密。
 - 请勿把 `%LOCALAPPDATA%\SZUNetworkGuardian\config.json` 上传到公共仓库。
 
