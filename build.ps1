@@ -49,5 +49,16 @@ Invoke-Checked {
         (Join-Path $projectDirectory "main.py")
 } "PyInstaller build"
 
+Invoke-Checked {
+    & $buildPython -m PyInstaller `
+        --noconfirm `
+        --clean `
+        --onefile `
+        --console `
+        --name "SZU-Network-Guardian-CLI" `
+        (Join-Path $projectDirectory "guardian_cli.py")
+} "PyInstaller CLI build"
+
 Write-Host ""
 Write-Host "Build complete: $projectDirectory\dist\SZU-Network-Guardian-v1.2.3.exe"
+Write-Host "Build complete: $projectDirectory\dist\SZU-Network-Guardian-CLI.exe"
