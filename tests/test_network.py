@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
+from szu_guardian.direct_network import DirectRoute
 from szu_guardian.models import AppConfig, ZONE_AUTO, ZONE_DORMITORY, ZONE_OFFICE
 from szu_guardian.network import (
     DORMITORY_LOGIN_URL,
@@ -53,7 +54,10 @@ class NetworkClientTests(unittest.TestCase):
         )
 
         self.assertTrue(result.connected)
-        session.post.assert_not_called()
+        self.assertEqual(session.get.call_count, 2)
+        for call in session.get.call_args_list:
+            self.assertNotEqual(call.args[0], DORMITORY_LOGIN_URL)
+            self.assertFalse(call.kwargs["allow_redirects"])
 
     def test_dormitory_already_online_rechecks_external_connectivity(self):
         def probe(url, **kwargs):
@@ -217,6 +221,37 @@ class NetworkClientTests(unittest.TestCase):
         result = client.check_connection()
 
         self.assertTrue(result.connected)
+
+    def test_direct_dns_failure_still_tries_remaining_probes(self):
+        session = Mock(headers={})
+        session.get.side_effect = [
+            connected_probe_response("https://captive.apple.com/"),
+            response("http://connect.rom.miui.com/generate_204", status=204),
+        ]
+        client = NetworkClient(session=session)
+        client.direct_route = DirectRoute("192.0.2.1", ("192.0.2.2",))
+        with patch(
+            "szu_guardian.direct_network.query_a_record",
+            side_effect=[OSError("DNS timeout"), ["192.0.2.3"], ["192.0.2.4"]],
+        ):
+            result = client.check_connection()
+
+        self.assertTrue(result.connected)
+        self.assertEqual(
+            [call.kwargs["headers"]["Host"] for call in session.get.call_args_list],
+            ["captive.apple.com", "connect.rom.miui.com"],
+        )
+
+    def test_only_one_valid_probe_is_insufficient(self):
+        session = Mock(headers={})
+        session.get.side_effect = [
+            connected_probe_response("http://www.msftconnecttest.com/"),
+            response("http://portal.local", text="login"),
+            response("http://portal.local", status=302),
+            response("http://portal.local", status=204, text="login"),
+        ]
+        self.assertFalse(NetworkClient(session=session).check_connection().connected)
+        self.assertEqual(session.get.call_count, 4)
 
     def test_check_connection_rejects_captive_portal_redirect(self):
         session = Mock()

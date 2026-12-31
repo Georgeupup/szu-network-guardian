@@ -10,7 +10,7 @@ from typing import Callable
 import requests
 import urllib3
 
-from .direct_network import DirectRoute
+from .direct_network import DirectNetworkError, DirectRoute
 from .models import (
     AppConfig,
     ZONE_AUTO,
@@ -131,7 +131,7 @@ class NetworkClient:
                 url,
                 headers=NO_CACHE_HEADERS,
                 timeout=(3, 5),
-                allow_redirects=True,
+                allow_redirects=False,
             )
         direct_url, original_host = self.direct_route.rewrite_url(url)
         return self.session.get(
@@ -180,11 +180,11 @@ class NetworkClient:
                         return ConnectionResult(True, f"网络连接正常{mode}", latency)
                 else:
                     errors.append(f"{label}:{response.status_code}")
-            except requests.RequestException as exc:
+            except (DirectNetworkError, requests.RequestException) as exc:
                 errors.append(f"{label}:{type(exc).__name__}")
 
-        detail = " / ".join(errors[-3:]) if errors else "无响应"
-        return ConnectionResult(False, f"直连外网不可用（{detail}）")
+        detail = " / ".join(errors) or "无响应"
+        return ConnectionResult(False, f"外网探测未通过（{detail}）")
 
     def _teaching_srun_client(self, config: AppConfig) -> SrunClient:
         base_url = "https://net.szu.edu.cn"

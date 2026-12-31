@@ -60,8 +60,10 @@ class MonitorController:
 
     def update_config(self, config: AppConfig, wake: bool = False) -> None:
         with self._lock:
-            self._config = replace(config)
-            self._config_version += 1
+            # Manual checks also save settings. Keep the failure count if unchanged.
+            if config != self._config:
+                self._config = replace(config)
+                self._config_version += 1
         if wake and self.running:
             self._wake_event.set()
 

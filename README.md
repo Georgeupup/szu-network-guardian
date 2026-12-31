@@ -17,7 +17,8 @@
 - 定时检测直连网络状态，避免代理造成在线误判
 - 可强制通过校园网物理网卡直连，绕过 Clash、Mihomo、V2Ray 等代理的 TUN/Fake-IP
 - 教学/办公区优先核验 SRun 认证会话；即使百度等白名单网页可打开，认证失效也会立即重连
-- 使用两个独立且不可缓存的外网请求复核网络，避免单个检测页造成假在线
+- 依次检测微软、苹果、小米和华为的联网服务，任意两项通过就停止检测并判定外网可用
+- 连续两轮收到账号或密码错误提示时暂停自动重连，修改凭据后可重新开始守护
 - 教学/办公区使用 SRun challenge 加密认证
 - 宿舍区使用 ePortal 认证接口
 - 仅在断网时尝试登录，不会在联网正常时重复认证
@@ -201,11 +202,13 @@ SignPath 接入后，Windows 正式版将使用以下签名服务和证书。
 | 教学 / 办公区 SRun 认证 | `https://net.szu.edu.cn` | 查询会话状态。登录时发送校园网账号、客户端 IP 和基于 challenge 生成的认证数据。当前实现不验证服务器的 TLS 证书。 |
 | 宿舍区 ePortal 认证 | `http://172.30.255.42:801/eportal/portal/login/` | 通过未加密的 HTTP 查询参数发送校园网账号和密码。 |
 | Microsoft 联网检测 | `http://www.msftconnecttest.com/connecttest.txt` | 请求固定的检测文本。[Microsoft 隐私声明](https://www.microsoft.com/zh-CN/privacy/privacystatement) |
-| 百度联网检测 | `https://www.baidu.com/s` | 发送一次性随机搜索词以避免命中缓存。[百度隐私政策](https://privacy.baidu.com/policy/) |
+| Apple 联网检测 | `https://captive.apple.com/hotspot-detect.html` | 请求联网检测页，检查成功标记。直连模式下不验证服务器的 TLS 证书。 |
+| 小米联网检测 | `http://connect.rom.miui.com/generate_204` | 请求空响应，检查 HTTP 204 状态码。 |
+| 华为联网检测 | `http://connectivitycheck.platform.hicloud.com/generate_204` | 请求空响应，检查 HTTP 204 状态码。 |
 | 常规 DNS | Windows 系统配置的 DNS，或直连模式下校园网网卡配置的 DNS | 查询认证和联网检测所需的域名。 |
 | 直连模式 DNS 兜底 | `192.168.247.6`、`223.5.5.5`、`119.29.29.29`、`114.114.114.114`（UDP 53） | 网卡配置的 DNS 不可用或未能解析时，依次查询内置 DNS。[阿里云隐私政策](https://terms.aliyun.com/legal-agreement/terms/suit_bu1_ali_cloud/suit_bu1_ali_cloud202107091605_49213_4_12_19291.html) · [DNSPod 隐私声明](https://docs.dnspod.cn/account/privacy-policy/) · [114DNS 服务说明](https://www.114dns.com/faq.html) |
 
-上表列出程序配置的请求目标。允许跟随 HTTP 重定向的请求还可能访问服务返回的跳转地址。
+外网检测请求带有每轮随机生成的查询参数，以减少缓存影响。程序不会跟随检测页的重定向。允许跟随 HTTP 重定向的认证请求还可能访问服务返回的跳转地址。
 
 - 源码和构建产物不包含预设账号或密码。
 - 运行日志保存在本机，按天记录并自动清理 7 天前的日志。认证失败时，异常信息可能包含请求地址，请在分享日志前删除账号、密码和认证参数。

@@ -73,6 +73,24 @@ class MonitorControllerTests(unittest.TestCase):
         self.assertEqual(states[-1], "auth_paused")
         self.assertNotIn("stopped", states)
 
+    def test_manual_check_with_unchanged_settings_keeps_auth_failure_count(self):
+        config = AppConfig(username="u", password="wrong")
+        events = []
+        controller = MonitorController(
+            events.append, client_factory=lambda: _FakeClient(AuthenticationError("密码错误"))
+        )
+        controller.update_config(config)
+        reasons = iter(("manual", "stop"))
+
+        def wait(_interval):
+            controller.update_config(config)
+            return next(reasons)
+
+        controller._wait_until_next_check = wait
+        controller._run_loop(config)
+
+        self.assertEqual(events[-1].state, "auth_paused")
+
     def test_update_config_applies_new_password_on_next_cycle(self):
         seen_passwords = []
         events = []
