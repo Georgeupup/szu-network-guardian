@@ -50,7 +50,7 @@
 2. 下载最新版 `SZU-Network-Guardian-v*.exe`。
 3. 双击 EXE 即可运行，无需安装。
 
-Windows 正式版计划在接入 SignPath 后使用代码签名。接入前发布的 EXE（包括 v1.2.3）均未签名。详见 [Code Signing Policy](#code-signing-policy)。
+Windows 正式版计划在接入 SignPath 后使用代码签名。接入前发布的 EXE（包括 v1.2.4）均未签名。详见 [Code Signing Policy](#code-signing-policy)。
 
 ### 首次使用
 
@@ -82,7 +82,7 @@ python main.py
 构建脚本会创建独立的 `.venv-build` 环境、执行自动化测试，并生成：
 
 ```text
-dist\SZU-Network-Guardian-v1.2.3.exe
+dist\SZU-Network-Guardian-v1.2.4.exe
 ```
 
 也可以在仓库的 [Actions 页面](https://github.com/Georgeupup/szu-network-guardian/actions/workflows/build-windows.yml) 手动运行 `Build Windows EXE`，然后下载构建产物。
@@ -211,7 +211,8 @@ SignPath 接入后，Windows 正式版将使用以下签名服务和证书。
 外网检测请求带有每轮随机生成的查询参数，以减少缓存影响。程序不会跟随检测页的重定向。允许跟随 HTTP 重定向的认证请求还可能访问服务返回的跳转地址。
 
 - 源码和构建产物不包含预设账号或密码。
-- 运行日志保存在本机，按天记录并自动清理 7 天前的日志。认证失败时，异常信息可能包含请求地址，请在分享日志前删除账号、密码和认证参数。
+- 运行日志保存在本机，按天记录并自动清理 7 天前的日志。自 v1.2.4 起，认证请求失败时仅显示错误类型或 HTTP 状态码，界面和日志会遮盖认证查询参数。
+- 升级不会清除旧日志。旧版宿舍区认证失败时可能记录明文密码，请勿分享未经检查的日志或截图。若已公开含密码的日志，请删除公开副本并及时修改统一身份认证密码。
 - 密码通过 Windows DPAPI 加密，通常只能由保存它的同一 Windows 用户解密。
 - 请勿把 `%LOCALAPPDATA%\SZUNetworkGuardian\config.json` 上传到公共仓库。
 
