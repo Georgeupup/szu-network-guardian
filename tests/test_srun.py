@@ -79,6 +79,25 @@ class SrunClientTests(unittest.TestCase):
         self.assertEqual(portal_params["password"][:5], "{MD5}")
         self.assertTrue(portal_params["info"].startswith("{SRBX1}"))
 
+    def test_login_marks_ldap_bind_error_as_auth_error(self):
+        session = Mock()
+        session.headers = {}
+        session.get.side_effect = [
+            response('<meta http-equiv="refresh" content="0;url=/srun_portal_pc?ac_id=1">'),
+            response(
+                '_({"challenge":"abc123","client_ip":"172.30.1.2","error":"ok"})'
+            ),
+            response(
+                '_({"error":"login_error","error_msg":"E2901: (Third party 1)bind_user2: ldap_bind error"})'
+            ),
+        ]
+        client = SrunClient("user", "wrong", session=session)
+
+        result = client.login()
+
+        self.assertFalse(result.success)
+        self.assertTrue(result.auth_error)
+
 
 if __name__ == "__main__":
     unittest.main()
