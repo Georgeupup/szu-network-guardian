@@ -54,10 +54,18 @@ class AuthenticationError(ConnectionError):
 
 
 def _format_auth_error(zone_name: str, raw_message: str) -> str:
-    detail = raw_message.strip()
-    if detail:
-        return f"{zone_name}账号或密码错误，请核对后重新输入（{detail}）"
-    return f"{zone_name}账号或密码错误，请核对后重新输入"
+    # Portal text can echo credentials. Only pass through a known error code.
+    code = re.search(r"\bE(?:2901|2531|2553)\b", raw_message, re.IGNORECASE)
+    detail = f"（{code.group().upper()}）" if code else ""
+    return f"{zone_name}账号或密码错误，请核对后重新输入{detail}"
+
+
+def _login_request_error(zone: str, exc: requests.RequestException) -> ConnectionError:
+    # requests exceptions can include the complete authentication query string.
+    reason = type(exc).__name__
+    if exc.response is not None:
+        reason = f"HTTP {exc.response.status_code}"
+    return ConnectionError(f"{zone}认证请求失败（{reason}）")
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,40 +216,45 @@ class NetworkClient:
             return None
 
     def _login_dormitory(self, config: AppConfig) -> str:
-        response = self.portal_session.get(
-            DORMITORY_LOGIN_URL,
-            params={
-                "user_account": config.username,
-                "user_password": config.password,
-            },
-            timeout=(4, 10),
-            allow_redirects=True,
-        )
-        response.raise_for_status()
+        try:
+            response = self.portal_session.get(
+                DORMITORY_LOGIN_URL,
+                params={
+                    "user_account": config.username,
+                    "user_password": config.password,
+                },
+                timeout=(4, 10),
+                allow_redirects=True,
+            )
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            raise _login_request_error("宿舍区", exc) from None
         payload = _parse_jsonp_object(response.text)
         message = str(payload.get("msg", "")).strip()
+        if DORMITORY_ALREADY_ONLINE.fullmatch(message):
+            return message
         success = (
             payload.get("result") in (1, "1", True)
             or "success" in message.lower()
             or "成功" in message
-            or DORMITORY_ALREADY_ONLINE.fullmatch(message) is not None
         )
         if not success:
             if is_credential_error_message(message):
                 raise AuthenticationError(_format_auth_error("宿舍区", message))
-            raise ConnectionError(message or "宿舍区认证失败，请检查账号和密码")
-        return message or "宿舍区认证成功"
+            raise ConnectionError("宿舍区认证失败，请检查账号和密码")
+        return "宿舍区认证成功"
 
     def _login_teaching(self, config: AppConfig) -> str:
-        result = self._teaching_srun_client(config).login()
+        try:
+            result = self._teaching_srun_client(config).login()
+        except requests.RequestException as exc:
+            raise _login_request_error("教学 / 办公区", exc) from None
         if not result.success:
             if result.auth_error or is_credential_error_message(result.message):
                 raise AuthenticationError(
                     _format_auth_error("教学 / 办公区", result.message)
                 )
-            raise ConnectionError(
-                f"教学 / 办公区认证失败：{result.message or '请检查账号和密码'}"
-            )
+            raise ConnectionError("教学 / 办公区认证失败，请检查账号和密码")
         return result.message
 
     def send_login(

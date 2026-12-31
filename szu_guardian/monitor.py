@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable
 
+from .local_log import redact_auth_params
 from .models import AppConfig
 from .network import AuthenticationError, NetworkClient
 
@@ -86,7 +87,7 @@ class MonitorController:
             self.event_callback(MonitorEvent("stopped", "监控已停止"))
 
     def _emit(self, event: MonitorEvent) -> None:
-        self.event_callback(event)
+        self.event_callback(replace(event, message=redact_auth_params(event.message)))
 
     def _run_loop(self, initial_config: AppConfig) -> None:
         client = self.client_factory()

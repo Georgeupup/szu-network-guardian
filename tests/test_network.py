@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import Mock, patch
 
+import requests
+
 from szu_guardian.direct_network import DirectRoute
 from szu_guardian.models import AppConfig, ZONE_AUTO, ZONE_DORMITORY, ZONE_OFFICE
 from szu_guardian.network import (
@@ -310,6 +312,43 @@ class NetworkClientTests(unittest.TestCase):
         ):
             with self.assertRaises(AuthenticationError):
                 client.send_login(config)
+
+    def test_login_request_errors_do_not_expose_credentials(self):
+        url = DORMITORY_LOGIN_URL + "?user_account=example&user_password=private%26value"
+        for zone in (ZONE_DORMITORY, ZONE_AUTO, ZONE_OFFICE):
+            for http_error in (False, True):
+                with self.subTest(zone=zone, http_error=http_error):
+                    session = Mock(headers={})
+                    if http_error:
+                        reply = requests.Response()
+                        reply.url = url
+                        reply.status_code = 503
+                        session.get.return_value = reply
+                    else:
+                        session.get.side_effect = requests.ConnectTimeout(url)
+                    client = NetworkClient(session=session)
+                    config = AppConfig(username="example", password="private&value", zone=zone)
+                    with self.assertRaises(ConnectionError) as ctx:
+                        client.send_login(config)
+                    detail = str(ctx.exception)
+                    self.assertIn("HTTP 503" if http_error else "ConnectTimeout", detail)
+                    for fragment in ("example", "private", "user_password", "/login/"):
+                        self.assertNotIn(fragment, detail)
+
+    def test_dormitory_does_not_echo_portal_text(self):
+        session = Mock(headers={})
+        client = NetworkClient(session=session)
+        config = AppConfig(username="example", password="private", zone=ZONE_DORMITORY)
+        session.get.return_value = response(
+            DORMITORY_LOGIN_URL, text='cb({"result":0,"msg":"密码错误 private"});'
+        )
+        with self.assertRaises(AuthenticationError) as ctx:
+            client.send_login(config)
+        self.assertNotIn("private", str(ctx.exception))
+        session.get.return_value = response(
+            DORMITORY_LOGIN_URL, text='cb({"result":1,"msg":"成功 private"});'
+        )
+        self.assertEqual(client.send_login(config), "宿舍区认证成功")
 
     def test_dormitory_credential_error_raises_authentication_error(self):
         session = Mock()

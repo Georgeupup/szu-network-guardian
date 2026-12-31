@@ -16,6 +16,20 @@ class _FakeClient:
 
 
 class MonitorControllerTests(unittest.TestCase):
+    def test_ui_event_never_receives_auth_query_values(self):
+        events = []
+        error = RuntimeError(
+            "Max retries exceeded with url: /login/?user_account=student"
+            "&user_password=private%26value (Caused by timeout)"
+        )
+        controller = MonitorController(events.append, client_factory=lambda: _FakeClient(error))
+        controller._wait_until_next_check = lambda interval: "stop"
+        controller._run_loop(AppConfig(username="student", password="private&value"))
+        messages = "\n".join(event.message for event in events)
+        self.assertIn("user_account=***&user_password=***", messages)
+        self.assertNotIn("student", messages)
+        self.assertNotIn("private", messages)
+
     def test_failed_check_refreshes_client_before_next_cycle(self):
         clients = []
         results = [

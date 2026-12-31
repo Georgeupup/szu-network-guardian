@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -9,6 +10,15 @@ from .storage import default_config_path
 
 
 LOG_RETENTION_DAYS = 7
+_AUTH_PARAM = re.compile(
+    r"\b(user_account|user_password|username|password|passwd|info|chksum)\s*=\s*[^&\s]*",
+    re.IGNORECASE,
+)
+
+
+def redact_auth_params(message: str) -> str:
+    """Remove authentication query values before display or persistence."""
+    return _AUTH_PARAM.sub(r"\1=***", message)
 
 
 def default_log_directory() -> Path:
@@ -25,7 +35,7 @@ class LocalLog:
 
     def write(self, message: str, level: str = "info") -> None:
         now = dt.datetime.now()
-        safe_message = " ".join(str(message).splitlines())
+        safe_message = " ".join(redact_auth_params(str(message)).splitlines())
         line = f"{now:%Y-%m-%d %H:%M:%S} [{level.upper()}] {safe_message}\n"
         path = self.directory / f"guardian-{now:%Y-%m-%d}.log"
         with self._lock:
